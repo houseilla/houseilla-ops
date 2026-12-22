@@ -1,74 +1,84 @@
 services:
-  # 1. Production PostgreSQL Database Cluster
   houseilla-db:
-    image: postgres:16-alpine
+    image: postgres:17-alpine
     container_name: houseilla-db
-    ports:
-      # Secure: Only allows internal connections from the host/containers
-      - "127.0.0.1:5432:5432"
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: houseilladb
-      POSTGRES_USER: produser
-      # Note: In actual production environments, pass this via an external secret (.env file)
-      POSTGRES_PASSWORD: prodpassword
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASS}
     volumes:
       - postgres-prod-data:/var/lib/postgresql/data
-    restart: always # Automatically restarts the database engine if it crashes
+    networks:
+      - houseilla-network
     deploy:
       resources:
         limits:
-          memory: 1G # Hard ceiling for Postgress to prevent RAM spikes
+          memory: 1G
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U produser -d houseilladb"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
       interval: 5s
       timeout: 5s
       retries: 5
 
-  # 2. Production Ready Java Application
   houseilla-backend:
     build:
-      context: ./houseilla-backend
+      context: ../../backend/houseilla-backend
       dockerfile: Dockerfile
     container_name: houseilla-backend
-    ports:
-      - "127.0.0.1:8080:8080" #Secure: Hides API from public internet, routes through frontend Nginx if needed
+    restart: unless-stopped
     environment:
-      - SPRING_PROFILES_ACTIVE=prod # Activates your PostgreSQL application properties
-      - DB_HOST=houseilla-db
-      - DB_PORT=5432
-      - DB_NAME=houseilladb
-      - DB_USER=produser
-      - DB_PASS=prodpassword
-      - JAVA_OPTS=-XX:MaxRAMPercentage=75.0 # Fources Java JVM to respect Docker memory limits
-    restart: always
-    deploy:
-      resources:
-        limits:
-          memory: 2G  # Adequate memory limit for your Java application
+      SPRING_PROFILES_ACTIVE: prod
+      DB_HOST: houseilla-db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASS: ${DB_PASS}
+      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST}
+      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT}
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      JAVA_OPTS: "-XX:+UseG1GC -XX:+UseStringDeduplication -XX:MaxRAMPercentage=75.0"
     depends_on:
       houseilla-db:
         condition: service_healthy
-
-  # 3. High Performance Frontend Nginx Router
-  houseilla-frontend:
-    build:
-      context: ./houseilla-frontend
-      dockerfile: Dockerfile
-    container_name: houseilla-frontend
-    ports:
-      - "80:80" # For production : public traffic goes directly to Nginx
-      #- "443:443" # Opens the network gateway for secure HTTPS connections
-      #- "8100:80" # Maps traffic from port 8100 on your Mac to internal port 80 (Nginx)
-    volumes:
-      # This line safely injects the local config without rebuilding the image
-      - ./houseilla-frontend/nginx.local.conf:/etc/nginx/conf.d/default.conf:ro 
-    restart: always
+    networks:
+      - houseilla-network
     deploy:
       resources:
         limits:
-          memory: 256M #Nginx is incredibly light and does not need much RAM
+          memory: 2G
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  houseilla-frontend:
+    build:
+      context: ../../frontend/houseilla-frontend
+      dockerfile: Dockerfile
+    container_name: houseilla-frontend
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-80}:80"
+    volumes:
+      - ../../frontend/houseilla-frontend/nginx.local.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
-      - houseilla-backend
+      houseilla-backend:
+        condition: service_healthy
+    networks:
+      - houseilla-network
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+networks:
+  houseilla-network:
+    driver: bridge
 
 volumes:
   postgres-prod-data:

@@ -17,3 +17,7 @@ houseillaSSH.pub
 
 # Ignore any subfolder like houseilla-backend, houseilla-frontend etc
 houseilla-*/
+
+# Ignore env and Handbook 
+.env
+handbook.txt
